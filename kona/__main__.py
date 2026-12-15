@@ -8,7 +8,8 @@ from kona.analysis.passes import AnalysisContext, passes
 from kona.schema.models import AttachmentFormat
 from kona.util.archive import archive_format_for_password, make_archive
 
-from .core.sync import sync
+from .core.sync import SyncResult, sync
+from .external.rctf import RCTFProvider
 from .schema.models import KonaGlobalConfig, kona_global_state
 from .schema.parsers import load_schema
 
@@ -19,11 +20,32 @@ except ImportError:
     from asyncio import run  # type: ignore[no-redef]
 
 
+async def prune_untracked(result: SyncResult) -> None:
+    (provider,) = result.providers
+    if not isinstance(provider, RCTFProvider) or result.skipped or not provider.synced_remote_ids:
+        msg = 'Cannot prune after an empty or incomplete sync.'
+        raise click.ClickException(msg)
+
+    candidates = provider.untracked_challenges
+    if not candidates:
+        return
+    click.echo(f'Untracked challenges on {provider.credentials.base_url} (including hidden or manual entries):')
+    for chal in candidates:
+        click.echo(f'  {chal["id"]}: {chal["category"]}/{chal["name"]}')
+    if click.confirm(f'Permanently delete these {len(candidates)} challenges and their solves?', default=False):
+        await provider.delete_challenges([chal['id'] for chal in candidates])
+
+
 async def job(
     deploy_directory: str,
     only: tuple[str, ...] = (),
     challenge_paths: tuple[str, ...] = (),
+    *,
+    prune: bool = False,
 ) -> None:
+    if prune and (only or challenge_paths):
+        msg = '--prune requires a full sync without --only, --challenge-path or positional paths.'
+        raise click.UsageError(msg)
     kona_global_state.root_path = Path(deploy_directory).resolve().absolute()
     logger.info(f'Starting in {kona_global_state.root_path}')
     logger.info(f'Included {include_passes()} passes')
@@ -31,6 +53,9 @@ async def job(
     only_challenges: tuple[str, ...] | None = only if only else None
     resolved_paths: tuple[str, ...] | None = challenge_paths if challenge_paths else None
     kona_config = load_schema(kona_global_state.root_path, model=KonaGlobalConfig)
+    if prune and (kona_config.rctf is None or kona_config.ctfd is not None):
+        msg = '--prune requires an rCTF-only configuration.'
+        raise click.UsageError(msg)
     kona_global_state.global_config = kona_config
 
     sync_result = await sync(
@@ -47,6 +72,8 @@ async def job(
         for analysis_pass in passes:
             logger.info(f'Running pass {analysis_pass.__name__}')
             await analysis_pass(context)
+        if prune:
+            await prune_untracked(sync_result)
     finally:
         sync_result.cleanup()
 
@@ -79,15 +106,18 @@ def main() -> None:
     multiple=True,
     help='Direct paths to challenge directories (skips discovery). Can also be passed as positional arguments.',
 )
+@click.option('--prune', is_flag=True, help='Confirm deletion of untracked rCTF challenges after a full sync.')
 @click.argument('paths', nargs=-1)
-@logger.catch(reraise=True)
+@logger.catch(reraise=True, exclude=(click.ClickException, click.Abort))
 def sync_cmd(
     deploy_directory: str,
     only: tuple[str, ...],
     challenge_paths: tuple[str, ...],
     paths: tuple[str, ...],
+    *,
+    prune: bool,
 ) -> None:
-    run(job(deploy_directory, only=only, challenge_paths=(*challenge_paths, *paths)))
+    run(job(deploy_directory, only=only, challenge_paths=(*challenge_paths, *paths), prune=prune))
 
 
 @main.command('compress')
