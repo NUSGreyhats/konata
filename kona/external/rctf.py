@@ -76,6 +76,14 @@ class RCTFProvider(ExternalProviderABC):
             self.challenges_on_remote = r.json()['data']
         logger.info(f'Retrieved {len(self.challenges_on_remote)} rCTF challenges from remote')
 
+    async def delete_challenges(self, challenge_ids: list[str]) -> None:
+        async with self._client as client:
+            for challenge_id in challenge_ids:
+                # rCTF still exposes deletion through v1.
+                response = await client.delete(f'/api/v1/admin/challs/{quote(challenge_id, safe="")}')
+                raise_for_status(response)
+                logger.info(f'Deleted rCTF challenge {challenge_id}')
+
     async def _upload_file(self, file: Path) -> dict[str, Any]:
         # If its already deployed, return the existing file info
         async with self._client as client:

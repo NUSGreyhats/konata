@@ -22,8 +22,12 @@ class ExternalProviderABC(ABC):
     ) -> None:
         pass
 
+    @property
+    def untracked_challenges(self) -> list[dict]:
+        return [chal for chal in self.challenges_on_remote if chal['id'] not in self.synced_remote_ids]
+
     def report_untracked_challenges(self) -> None:
-        untracked = [chal for chal in self.challenges_on_remote if chal['id'] not in self.synced_remote_ids]
+        untracked = self.untracked_challenges
         if not untracked:
             return
 

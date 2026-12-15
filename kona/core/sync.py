@@ -31,6 +31,8 @@ class SynchronizedGroup:
 @dataclass
 class SyncResult:
     groups: list[SynchronizedGroup] = field(default_factory=list)
+    providers: list[ExternalProviderABC] = field(default_factory=list, repr=False)
+    skipped: bool = False
     _temp_dir: TemporaryDirectory[str] = field(
         default_factory=lambda: TemporaryDirectory(prefix='kona-sync-'),
         init=False,
@@ -73,6 +75,7 @@ async def sync_challenge(
     _assign_generated_ids(config, path, challenge)
     logger.info(f'Discovered challenge(s) at {path}: {", ".join(chal.challenge_id for chal in challenge.challenges)}')
     if challenge.discovery.skip:
+        result.skipped = True
         logger.warning(f'Skipping {path}')
         return
 
@@ -158,6 +161,8 @@ async def try_discover_challenges(
     if not is_root:
         challenge_schema = try_load_schema(path, model=KonaChallengeConfig)
         if challenge_schema is not None:
+            if not challenge_schema.challenges:
+                result.skipped = True
             if challenge_filter is not None and path.resolve() not in challenge_filter:
                 logger.debug(f'Skipping {path} (not in --only filter)')
             else:
@@ -169,6 +174,7 @@ async def try_discover_challenges(
             if not item.is_dir():
                 continue
         except OSError as err:
+            result.skipped = True
             logger.warning(f'Skipping folder {item} due to {err}')
             continue
         await try_discover_challenges(
@@ -224,14 +230,14 @@ async def sync(
 ) -> SyncResult:
     result = SyncResult()
     try:
-        external_providers = await setup_external_providers(config)
+        result.providers = await setup_external_providers(config)
 
         # Set the kubeconfig if there's only one available
         if len(config.clusters) == 1:
             load_kubeconfig(config, next(iter(config.clusters.keys())))
 
         if challenge_paths is not None:
-            await sync_challenge_paths(result, root_path, config, challenge_paths, external_providers)
+            await sync_challenge_paths(result, root_path, config, challenge_paths, result.providers)
             return result
 
         # Resolve challenge filter
@@ -245,14 +251,14 @@ async def sync(
             result,
             root_path,
             config,
-            external_providers=external_providers,
+            external_providers=result.providers,
             is_root=True,
             challenge_filter=challenge_filter,
         )
 
         # report untracked challenges only if we're syncing all challenges at once
         if challenge_filter is None:
-            for provider in external_providers:
+            for provider in result.providers:
                 provider.report_untracked_challenges()
     except Exception:
         result.cleanup()
